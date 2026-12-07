@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.coverage
+build/
+dist/
+*.egg-info/
+
+# Веса скачиваются из GitHub Release, в git не входят
+models/*/model.safetensors
+models/*/model.safetensors.part
+
+# Локальные отчёты и прогоны
+qa-output/
+*.jsonl

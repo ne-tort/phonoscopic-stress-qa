@@ -1,0 +1,5 @@
+# Зависимости QA-библиотеки. Версии проверены в Python 3.12:
+# torch 2.14.1+cu130, transformers 5.24.1, numpy 2.5.4.
+numpy>=1.26
+torch>=2.2
+transformers>=4.40

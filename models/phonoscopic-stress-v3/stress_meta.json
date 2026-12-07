@@ -1,0 +1,124 @@
+{
+  "base_model": "phonoscopic",
+  "vocab_size": 107,
+  "phone_blank": 90,
+  "extended_tokens": [
+    "á",
+    "é",
+    "í",
+    "ó",
+    "ú",
+    "ǽ",
+    "ɛ́",
+    "ɨ́",
+    "ɵ́",
+    "ʉ́",
+    "ɐ́",
+    "ə́",
+    "ɪ́",
+    "ʊ́"
+  ],
+  "letter_vocab": {
+    "а": 0,
+    "б": 1,
+    "в": 2,
+    "г": 3,
+    "д": 4,
+    "е": 5,
+    "ё": 6,
+    "ж": 7,
+    "з": 8,
+    "и": 9,
+    "й": 10,
+    "к": 11,
+    "л": 12,
+    "м": 13,
+    "н": 14,
+    "о": 15,
+    "п": 16,
+    "р": 17,
+    "с": 18,
+    "т": 19,
+    "у": 20,
+    "ф": 21,
+    "х": 22,
+    "ц": 23,
+    "ч": 24,
+    "ш": 25,
+    "щ": 26,
+    "ъ": 27,
+    "ы": 28,
+    "ь": 29,
+    "э": 30,
+    "ю": 31,
+    "я": 32,
+    "а́": 33,
+    "е́": 34,
+    "и́": 35,
+    "о́": 36,
+    "у́": 37,
+    "ы́": 38,
+    "э́": 39,
+    "ю́": 40,
+    "я́": 41,
+    "|": 42,
+    "[PAD]": 43
+  },
+  "letter_blank": 43,
+  "train": {
+    "step": 3256,
+    "config": {
+      "total_steps": 3256,
+      "train": [
+        [
+          "ruslan",
+          "train"
+        ],
+        [
+          "betterset",
+          "train"
+        ]
+      ],
+      "dev": [
+        [
+          "ruslan",
+          "dev"
+        ],
+        [
+          "betterset",
+          "dev"
+        ]
+      ],
+      "heads": [
+        "phone",
+        "letter"
+      ],
+      "freeze_encoder": false,
+      "head_lr": 0.0001,
+      "encoder_lr": 2e-05,
+      "weight_decay": 0.0,
+      "warmup_steps": 500,
+      "clip": 1.0,
+      "letter_weight": 1.0,
+      "max_seconds": 60.0,
+      "max_count": 32,
+      "dev_limit": 300,
+      "eval_every": 200,
+      "snapshot_every": 200,
+      "log_every": 20,
+      "seed": 20261203,
+      "precision": "fp32",
+      "activation_checkpointing": false
+    },
+    "dev": {
+      "phone_loss": 0.150399071201955,
+      "letter_loss": 0.24427354802687962
+    },
+    "data_hashes": {
+      "betterset.jsonl": "974244ffc187d0d2ddcb1db7445a1106652755ee9dabde174fc7344d790112a1",
+      "betterset.splits.json": "a30f095f2bd4924cfb77084e26d18ca4160bd48f04c1d0b94e5e22cb11c84f0f",
+      "ruslan.jsonl": "5ccbb406f0e10e7831d988e342615f0bf5d652ff78127385b23265c4bacd312e",
+      "ruslan.splits.json": "ad7405356ac8d44c71eb7c24a17adf73b99ce867c72d7651dffff0d121779d7e"
+    }
+  }
+}

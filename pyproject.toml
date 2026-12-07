@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "phonoscopic-stress-qa"
+version = "0.1.0"
+description = "Russian lexical stress QA: fine-tuned Phonoscopic CTC model + pronunciation QA library"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "ne-tort" }]
+keywords = ["russian", "speech", "stress", "accent", "phoneme", "ctc", "qa"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+dependencies = [
+  "numpy>=1.26",
+  "torch>=2.2",
+  "transformers>=4.40",
+]
+
+[project.urls]
+Homepage = "https://github.com/ne-tort/phonoscopic-stress-qa"
+Issues = "https://github.com/ne-tort/phonoscopic-stress-qa/issues"
+
+[tool.setuptools]
+packages = ["stress_audio_qa", "stress_audio_qa.qa"]
