@@ -50,6 +50,15 @@ class QaOptions:
     sample_rate: int = 16_000
     canonical: dict[str, list[str]] | None = None
     dictionary: Any | None = None
+    # Терпимая фонетика: средний постериор семейства ожидаемых букв.
+    # Пороги — стартовые, получены на 41 Drama3-take против чужого текста;
+    # это не калибровка на реальных галлюцинациях TTS.
+    phonetic_pass_score: float = 0.83
+    phonetic_fail_score: float = 0.50
+    phonetic_min_letters: int = 10
+    # Ударение судится по фонетически правдоподобному слову, а не только exact.
+    stress_min_phonetic: float = 0.60
+    stress_min_coverage: float = 0.80
 
 
 @dataclass(frozen=True)
@@ -149,6 +158,23 @@ class DiffRow:
 
 
 @dataclass
+class PhoneticReport:
+    """Терпимое фонетическое совпадение ожидаемого текста с аудио.
+
+    ``score`` — средняя по кадрам forced-сегментов вероятность семейства ожидаемой
+    буквы (обычная + ударная форма); ``top1`` — доля кадров, где семейство буквы
+    оказалось лучшим классом. Это не калиброванная вероятность и не G2P.
+    """
+
+    score: float | None
+    top1: float | None
+    letters: int
+    verdict: Verdict
+    status: str  # pass | fail | unknown | not_scored
+    reason: str | None = None
+
+
+@dataclass
 class VowelReport:
     """Гласная ожидаемого слова: пара с телефоном и решение по ударению."""
 
@@ -169,6 +195,9 @@ class VowelReport:
     expected_stress: int | None
     verdict: Verdict
     reason: str | None = None
+    # Сырые парные вероятности из margin; не калиброваны.
+    phone_stress_probability: float | None = None
+    letter_stress_probability: float | None = None
 
 
 @dataclass
@@ -202,9 +231,15 @@ class StressReport:
     confidence: float | None
     confidence_kind: str | None
     verdict: Verdict
-    status: str  # pass | fail | unknown | not_applicable | not_provided | skipped_word | skipped_vowel
+    status: str  # pass | fail | unknown | not_applicable | not_provided | skipped_word | skipped_vowel | phonetic_mismatch
     basis: str = "both_heads_agree"
     calibrated: bool = False
+    # Вероятности по гласным: softmax по margin каждой головы; None, если
+    # распределение неполное. Это относительный сигнал, не калибровка.
+    phone_distribution: list[float] | None = None
+    letter_distribution: list[float] | None = None
+    phone_top_probability: float | None = None
+    letter_top_probability: float | None = None
 
 
 @dataclass
@@ -243,6 +278,7 @@ class WordReport:
     stress: StressReport | None = None
     match: MatchReport | None = None
     sound: SoundReport | None = None
+    phonetic: PhoneticReport | None = None
     warnings: list[str] = field(default_factory=list)
 
 
@@ -256,7 +292,44 @@ class Pause:
 
 
 @dataclass
+class PhoneticSummary:
+    """Сводка терпимой фонетики: взвешенные по буквам score/top1 и счётчики слов."""
+
+    verdict: Verdict
+    score: float | None
+    top1: float | None
+    letters: int
+    words: int
+    passed: int
+    failed: int
+    unknown: int
+    reason: str | None = None
+
+
+@dataclass
+class StressSummary:
+    """Сводка ударения: точность только по решённым словам, покрытие — отдельно."""
+
+    verdict: Verdict
+    accuracy: float | None
+    coverage: float | None
+    eligible: int
+    decided: int
+    correct: int
+    wrong: int
+    unknown: int
+    reason: str | None = None
+
+
+@dataclass
 class QaSummary:
+    """Итоги отчёта: legacy-счётчики строгого текста и новые контуры.
+
+    ``overall``/``stress_*`` — прежний строгий контур: сравнение свободного
+    декодирования с текстом. ``phonetic``/``stress``/``verdicts`` — аддитивный
+    терпимый контур; его решения не переписывают ``overall``.
+    """
+
     words: int
     recognized_words: int
     exact: int
@@ -271,6 +344,9 @@ class QaSummary:
     stress_unknown: int
     overall: Verdict
     reasons: list[dict[str, Any]] = field(default_factory=list)
+    phonetic: PhoneticSummary | None = None
+    stress: StressSummary | None = None
+    verdicts: dict[str, Verdict] = field(default_factory=dict)
 
 
 @dataclass

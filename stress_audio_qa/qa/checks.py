@@ -10,8 +10,10 @@
 не заменяет G2P, поэтому ``mismatch``/``missing`` пишутся в отчёт, но в v1 не гейтят.
 
 Ударение: PASS/FAIL только при совпадении обеих голов; расхождение или отказ —
-UNKNOWN. Это строгий критерий, одинаковый для TTS и живой речи; калибровка
-вероятностей не утверждается.
+UNKNOWN. Слово не обязано быть exact: при замене буквенная голова использует
+forced-свидетельства (``basis="both_heads_agree_forced"``), а низкий фонетический
+постериор закрывает суд (``phonetic_mismatch``). Это критерий, одинаковый для TTS и
+живой речи; калибровка вероятностей не утверждается.
 """
 
 from __future__ import annotations
@@ -21,7 +23,18 @@ from stress_audio_qa.text_stress import VOWELS
 from stress_audio_qa.verdict import Verdict
 
 from .decode import vowel_pairing
-from .types import ConsonantReport, ExpectedWord, FreeWord, PhoneSegment, SoundReport, StressReport, TimedLetter, VowelReport
+from .phonetic import sigmoid, softmax
+from .types import (
+    ConsonantReport,
+    ExpectedWord,
+    FreeWord,
+    PhoneticReport,
+    PhoneSegment,
+    SoundReport,
+    StressReport,
+    TimedLetter,
+    VowelReport,
+)
 
 
 def _vowel_phone(phone: PhoneSegment | None) -> tuple[str | None, float | None, float | None, float | None, bool | None]:
@@ -98,6 +111,8 @@ def check_vowels(word: ExpectedWord, letters: list[TimedLetter], phones: list[Ph
             expected_stress=required,
             verdict=verdict,
             reason=reason,
+            phone_stress_probability=sigmoid(phone.margin if phone is not None else None),
+            letter_stress_probability=sigmoid(letter_margin),
         ))
         ordinal += 1
     if not exact:
@@ -147,38 +162,88 @@ def check_consonants(word: ExpectedWord, letters: list[TimedLetter], phones: lis
     return reports, verdict
 
 
-def check_stress(word: ExpectedWord, exact: bool, free_word: FreeWord | None, vowel_reports: list[VowelReport]) -> StressReport:
-    """Строгое решение об ударении: обе головы, только exact-слово, ≥2 гласных."""
+def _distributions(vowel_reports: list[VowelReport]) -> tuple[list[float] | None, list[float] | None, float | None, float | None]:
+    """Softmax по margin каждой головы; None, если хотя бы одна гласная без двойника."""
+    phone_values = [report.phone_margin for report in vowel_reports]
+    letter_values = [report.letter_margin for report in vowel_reports]
+    phone = softmax([float(value) for value in phone_values]) if phone_values and all(value is not None for value in phone_values) else None
+    letter = softmax([float(value) for value in letter_values]) if letter_values and all(value is not None for value in letter_values) else None
+    return phone, letter, max(phone) if phone else None, max(letter) if letter else None
+
+
+def check_stress(
+    word: ExpectedWord,
+    exact: bool,
+    free_word: FreeWord | None,
+    vowel_reports: list[VowelReport],
+    *,
+    phonetic: PhoneticReport | None = None,
+    min_phonetic: float | None = None,
+) -> StressReport:
+    """Решение об ударении по обеим головам; exact больше не обязателен.
+
+    Слово судится, если у всех гласных есть телефонная пара и фонетический
+    постериор не ниже ``min_phonetic``. Для не-exact слова буквенная голова
+    использует forced-свидетельства, поэтому ``basis`` отмечает это отдельно.
+    """
     if word.stress is None:
         return StressReport(None, word.stress_source, None, None, None, None, Verdict.UNKNOWN, "not_provided")
     if word.n_vowels < 2:
         return StressReport(word.stress, word.stress_source, None, None, None, None, Verdict.UNKNOWN, "not_applicable")
-    if not exact:
-        return StressReport(word.stress, word.stress_source, None, None, None, None, Verdict.UNKNOWN, "skipped_word")
-    if free_word is None or len(free_word.letters) != len(word.text):
+    phone_distribution, letter_distribution, phone_top, letter_top = _distributions(vowel_reports)
+    if min_phonetic is not None and phonetic is not None and phonetic.score is not None and phonetic.score < min_phonetic:
+        return StressReport(
+            word.stress, word.stress_source, None, None, None, None,
+            Verdict.UNKNOWN, "phonetic_mismatch", "phonetic_gate", False,
+            phone_distribution, letter_distribution, phone_top, letter_top,
+        )
+    if not vowel_reports:
+        status = "skipped_word" if not exact else "skipped_vowel"
+        return StressReport(word.stress, word.stress_source, None, None, None, None, Verdict.UNKNOWN, status)
+    if len(vowel_reports) != word.n_vowels:
         return StressReport(word.stress, word.stress_source, None, None, None, None, Verdict.UNKNOWN, "skipped_vowel")
+    if exact and (free_word is None or len(free_word.letters) != len(word.text)):
+        return StressReport(
+            word.stress, word.stress_source, None, None, None, None,
+            Verdict.UNKNOWN, "skipped_vowel", "both_heads_agree", False,
+            phone_distribution, letter_distribution, phone_top, letter_top,
+        )
     vowels: list[inference.Vowel] = []
     ordinal = 0
     for position, letter in enumerate(word.text):
         if letter not in VOWELS:
             continue
-        free = free_word.letters[position]
         report = vowel_reports[ordinal]
-        if report.phone is None:
-            return StressReport(word.stress, word.stress_source, None, None, None, None, Verdict.UNKNOWN, "skipped_vowel")
+        ordinal += 1
+        if report.phone is None or report.letter_first_lp is None:
+            return StressReport(
+                word.stress, word.stress_source, None, None, None, None,
+                Verdict.UNKNOWN, "skipped_vowel", "both_heads_agree", False,
+                phone_distribution, letter_distribution, phone_top, letter_top,
+            )
+        if exact and free_word is not None:
+            free = free_word.letters[position]
+            letter_stressed = free.stressed
+            letter_margin = free.margin
+            letter_first = free.first_lp
+            letter_acute = free.acute
+        else:
+            letter_stressed = report.letter_stressed
+            letter_margin = report.letter_margin
+            letter_first = report.letter_first_lp
+            letter_acute = report.letter_acute
         vowels.append(inference.Vowel(
             letter=letter,
-            letter_stressed=free.stressed,
-            letter_margin=free.margin,
-            letter_first_lp=free.first_lp,
+            letter_stressed=letter_stressed,
+            letter_margin=letter_margin,
+            letter_first_lp=letter_first,
             phone_token=report.phone,
             phone_stressed=report.phone_stressed,
             phone_margin=report.phone_margin,
             phone_first_lp=report.phone_first_lp,
-            letter_acute=free.acute,
+            letter_acute=letter_acute,
             phone_acute=report.phone_acute,
         ))
-        ordinal += 1
     staged = inference.Word(word.text, vowels)
     phone_decision = inference.word_decision(staged, "phone", strict=False)
     letter_decision = tts_eval.letter_decision(vowels, strict=False)
@@ -191,19 +256,39 @@ def check_stress(word: ExpectedWord, exact: bool, free_word: FreeWord | None, vo
         if len(margins) >= 2:
             confidence = margins[0] - margins[1]
             kind = "margin_gap"
+    basis = "both_heads_agree" if exact and free_word is not None and len(free_word.letters) == len(word.text) else "both_heads_agree_forced"
     if phone_decision is None or letter_decision is None:
-        return StressReport(word.stress, word.stress_source, phone_decision, letter_decision, confidence, kind, Verdict.UNKNOWN, "unknown")
+        return StressReport(
+            word.stress, word.stress_source, phone_decision, letter_decision, confidence, kind,
+            Verdict.UNKNOWN, "unknown", basis, False,
+            phone_distribution, letter_distribution, phone_top, letter_top,
+        )
     if phone_decision == letter_decision == word.stress:
-        return StressReport(word.stress, word.stress_source, phone_decision, letter_decision, confidence, kind, Verdict.PASS, "pass")
-    if phone_decision == letter_decision and phone_decision != word.stress:
-        return StressReport(word.stress, word.stress_source, phone_decision, letter_decision, confidence, kind, Verdict.FAIL, "fail")
-    return StressReport(word.stress, word.stress_source, phone_decision, letter_decision, confidence, kind, Verdict.UNKNOWN, "unknown")
+        verdict, status = Verdict.PASS, "pass"
+    elif phone_decision == letter_decision and phone_decision != word.stress:
+        verdict, status = Verdict.FAIL, "fail"
+    else:
+        verdict, status = Verdict.UNKNOWN, "unknown"
+    return StressReport(
+        word.stress, word.stress_source, phone_decision, letter_decision, confidence, kind,
+        verdict, status, basis, False,
+        phone_distribution, letter_distribution, phone_top, letter_top,
+    )
 
 
-def check_word(word: ExpectedWord, letters: list[TimedLetter], phones: list[PhoneSegment], exact: bool, free_word: FreeWord | None) -> tuple[list[VowelReport], SoundReport, StressReport]:
+def check_word(
+    word: ExpectedWord,
+    letters: list[TimedLetter],
+    phones: list[PhoneSegment],
+    exact: bool,
+    free_word: FreeWord | None,
+    *,
+    phonetic: PhoneticReport | None = None,
+    min_phonetic: float | None = None,
+) -> tuple[list[VowelReport], SoundReport, StressReport]:
     """Все проверки одного слова; звук и ударение возвращаются отдельно."""
     vowels, vowel_verdict, warnings = check_vowels(word, letters, phones, exact, free_word)
     consonants, consonant_verdict = check_consonants(word, letters, phones, exact)
     sound = SoundReport(vowel_verdict, consonant_verdict, True, consonants, warnings)
-    stress = check_stress(word, exact, free_word, vowels)
+    stress = check_stress(word, exact, free_word, vowels, phonetic=phonetic, min_phonetic=min_phonetic)
     return vowels, sound, stress

@@ -6,7 +6,8 @@ FFmpeg во временный WAV 16 кГц mono; временный файл �
 один раз, словарь ударений — подмножество только нужных словоформ.
 
 Коды выхода: 0 — все PASS; 1 — есть FAIL; 2 — FAIL нет, но есть UNKNOWN;
-3 — ошибка входа/модели/self-check. Self-check включён по умолчанию.
+3 — ошибка входа/модели/self-check. Вердикт берётся из контура ``--verdict``
+(по умолчанию ``combined``; ``text`` — прежний строгий). Self-check включён по умолчанию.
 
 Примеры::
 
@@ -173,41 +174,63 @@ def _check_report(report, self_check: bool) -> list[str]:
     return errors
 
 
-def _exit_for(reports: list[Any], self_check_errors: int) -> int:
+def _verdict_for(report, mode: str) -> Verdict:
+    """Вердикт выбранного контура; text — legacy-строгий, combined — новый."""
+    if report.summary.verdicts and mode in report.summary.verdicts:
+        return report.summary.verdicts[mode]
+    return report.summary.overall
+
+
+def _exit_for(reports: list[Any], self_check_errors: int, mode: str = "combined") -> int:
     if self_check_errors:
         return EXIT_ERROR
-    overall = [report.summary.overall for report in reports]
-    if any(value is Verdict.FAIL for value in overall):
+    verdicts = [_verdict_for(report, mode) for report in reports]
+    if any(value is Verdict.FAIL for value in verdicts):
         return EXIT_FAIL
-    if any(value is Verdict.UNKNOWN for value in overall):
+    if any(value is Verdict.UNKNOWN for value in verdicts):
         return EXIT_UNKNOWN
     return EXIT_PASS
 
 
 def _table(report, identifier: str) -> str:
     summary = report.summary
+    verdicts = summary.verdicts or {"text": summary.overall}
+    phonetic = summary.phonetic
+    stress = summary.stress
+    phonetic_text = "n/a" if phonetic is None or phonetic.score is None else f"{100.0 * phonetic.score:.1f}%"
+    stress_text = "n/a" if stress is None or stress.accuracy is None else f"{100.0 * stress.accuracy:.1f}%"
+    coverage = "n/a" if stress is None or stress.coverage is None else f"{100.0 * stress.coverage:.0f}%"
     return (
-        f"{identifier:<24} {summary.overall.value:<7} "
+        f"{identifier:<24} combined={verdicts.get('combined', summary.overall).value:<7} "
+        f"text={verdicts.get('text', summary.overall).value:<7} phon={phonetic_text:>6} "
+        f"stress={stress_text:>6}/{coverage:>4} "
         f"words={summary.words:<4} exact={summary.exact:<4} sub={summary.substituted:<3} "
         f"miss={summary.missing:<3} extra={summary.extra:<3} boundary={summary.boundary:<3} "
-        f"vowelFail={summary.vowel_fails:<3} stress={summary.stress_pass}/{summary.stress_fail}/{summary.stress_unknown}"
+        f"vowelFail={summary.vowel_fails:<3} stressN={summary.stress_pass}/{summary.stress_fail}/{summary.stress_unknown}"
     )
 
 
 def _batch_summary(reports: list[tuple[QaItem, Any, list[str]]], model: str) -> dict[str, Any]:
-    counts = {verdict.value: 0 for verdict in Verdict}
+    modes = ("text", "phonetic", "stress", "combined")
+    counts = {mode: {verdict.value: 0 for verdict in Verdict} for mode in modes}
     for _, report, _ in reports:
-        counts[report.summary.overall.value] += 1
+        for mode in modes:
+            counts[mode][_verdict_for(report, mode).value] += 1
     return {
         "schemaVersion": "audio-qa-summary/1",
         "model": model,
         "reports": len(reports),
-        "overall": counts,
+        "overall": counts["text"],
+        "verdicts": counts,
         "selfCheckErrors": sum(1 for _, _, errors in reports if errors),
         "items": [
             {
                 "id": item.id,
                 "overall": report.summary.overall.value,
+                "verdicts": {mode: _verdict_for(report, mode).value for mode in modes},
+                "phoneticPercent": None if report.summary.phonetic is None or report.summary.phonetic.score is None else round(100.0 * report.summary.phonetic.score, 1),
+                "stressAccuracyPercent": None if report.summary.stress is None or report.summary.stress.accuracy is None else round(100.0 * report.summary.stress.accuracy, 1),
+                "stressCoveragePercent": None if report.summary.stress is None or report.summary.stress.coverage is None else round(100.0 * report.summary.stress.coverage, 1),
                 "words": report.summary.words,
                 "exact": report.summary.exact,
                 "substituted": report.summary.substituted,
@@ -243,6 +266,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--limit", type=int, default=None, help="взять первые N элементов manifest")
     parser.add_argument("--no-self-check", action="store_true", help="не валидировать структуру отчёта")
     parser.add_argument("--keep-brackets", action="store_true", help="оставить содержимое [...] как речь")
+    parser.add_argument(
+        "--verdict", choices=("text", "phonetic", "stress", "combined"), default="combined",
+        help="контур для exit code: text — legacy-строгий, combined — фонетика+ударение (по умолчанию)",
+    )
     return parser
 
 
@@ -309,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
                 json.dumps(summary, ensure_ascii=False, allow_nan=False, indent=2) + "\n", encoding="utf-8",
             )
             print(f"summary: {output_path / 'summary.json'}", file=sys.stderr)
-        return _exit_for([report for _, report, _ in collected], sum(1 for _, _, errors in collected if errors))
+        return _exit_for([report for _, report, _ in collected], sum(1 for _, _, errors in collected if errors), args.verdict)
     except CliError as error:
         print(f"ошибка: {error}", file=sys.stderr)
         return EXIT_ERROR

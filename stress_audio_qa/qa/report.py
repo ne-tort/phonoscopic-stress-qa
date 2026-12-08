@@ -30,7 +30,11 @@ STATUSES = {
     "no_text", "analysis_failed",
 }
 SPAN_SOURCES = {"recognized", "forced", "boundary", "none"}
-STRESS_STATUSES = {"pass", "fail", "unknown", "not_applicable", "not_provided", "skipped_word", "skipped_vowel"}
+STRESS_STATUSES = {
+    "pass", "fail", "unknown", "not_applicable", "not_provided",
+    "skipped_word", "skipped_vowel", "phonetic_mismatch",
+}
+STRESS_BASES = {"both_heads_agree", "both_heads_agree_forced", "phonetic_gate"}
 
 
 def _num(value: Any, digits: int) -> float | None:
@@ -53,6 +57,17 @@ def _ms(value: Any) -> float | None:
 
 def _score(value: Any) -> float | None:
     return _num(value, SCORE_DIGITS)
+
+
+def _prob(value: Any) -> float | None:
+    """Вероятность/постериор: 6 знаков, чтобы не терять редкие классы."""
+    return _num(value, 6)
+
+
+def _percent(value: Any) -> float | None:
+    """Доля 0..1 → проценты с одним знаком."""
+    number = _num(value, 6)
+    return None if number is None else round(number * 100.0, 1)
 
 
 def _verdict(value: Verdict | str | None) -> str | None:
@@ -113,6 +128,8 @@ def _vowel(vowel) -> dict[str, Any]:
         "expectedStress": vowel.expected_stress,
         "verdict": _verdict(vowel.verdict),
         "reason": vowel.reason,
+        "phoneStressProbability": _prob(vowel.phone_stress_probability),
+        "letterStressProbability": _prob(vowel.letter_stress_probability),
     }
 
 
@@ -177,6 +194,10 @@ def _word(word: WordReport) -> dict[str, Any]:
             "status": word.stress.status,
             "basis": word.stress.basis,
             "calibrated": bool(word.stress.calibrated),
+            "phoneDistribution": None if word.stress.phone_distribution is None else [_prob(value) for value in word.stress.phone_distribution],
+            "letterDistribution": None if word.stress.letter_distribution is None else [_prob(value) for value in word.stress.letter_distribution],
+            "phoneTopProbability": _prob(word.stress.phone_top_probability),
+            "letterTopProbability": _prob(word.stress.letter_top_probability),
         }
     else:
         result["stress"] = None
@@ -190,6 +211,19 @@ def _word(word: WordReport) -> dict[str, Any]:
         }
     else:
         result["sound"] = None
+    if word.phonetic is not None:
+        result["phonetic"] = {
+            "score": _prob(word.phonetic.score),
+            "percent": _percent(word.phonetic.score),
+            "top1": _prob(word.phonetic.top1),
+            "top1Percent": _percent(word.phonetic.top1),
+            "letters": word.phonetic.letters,
+            "verdict": _verdict(word.phonetic.verdict),
+            "status": word.phonetic.status,
+            "reason": word.phonetic.reason,
+        }
+    else:
+        result["phonetic"] = None
     return result
 
 
@@ -229,6 +263,33 @@ def report_to_dict(report: QaReport) -> dict[str, Any]:
             "stressUnknown": summary.stress_unknown,
             "overall": _verdict(summary.overall),
             "reasons": list(summary.reasons),
+            "phonetic": None if summary.phonetic is None else {
+                "verdict": _verdict(summary.phonetic.verdict),
+                "score": _prob(summary.phonetic.score),
+                "percent": _percent(summary.phonetic.score),
+                "top1": _prob(summary.phonetic.top1),
+                "top1Percent": _percent(summary.phonetic.top1),
+                "letters": summary.phonetic.letters,
+                "words": summary.phonetic.words,
+                "pass": summary.phonetic.passed,
+                "fail": summary.phonetic.failed,
+                "unknown": summary.phonetic.unknown,
+                "reason": summary.phonetic.reason,
+            },
+            "stress": None if summary.stress is None else {
+                "verdict": _verdict(summary.stress.verdict),
+                "accuracyPercent": _percent(summary.stress.accuracy),
+                "coveragePercent": _percent(summary.stress.coverage),
+                "eligible": summary.stress.eligible,
+                "decided": summary.stress.decided,
+                "correct": summary.stress.correct,
+                "wrong": summary.stress.wrong,
+                "unknown": summary.stress.unknown,
+                "reason": summary.stress.reason,
+            },
+            "verdicts": None if not summary.verdicts else {
+                key: _verdict(value) for key, value in summary.verdicts.items()
+            },
         },
         "warnings": list(report.warnings),
         "meta": report.meta,
@@ -333,6 +394,10 @@ def _check_vowels(errors: list[str], label: str, vowels: Any, text: str | None) 
             errors.append(f"{item}: неверный verdict")
         if vowel.get("verdict") == "PASS" and vowel.get("phone") is None:
             errors.append(f"{item}: PASS без телефона")
+        for field in ("phoneStressProbability", "letterStressProbability"):
+            value = vowel.get(field)
+            if value is not None and (not _is_number(value) or not 0.0 <= value <= 1.0):
+                errors.append(f"{item}.{field}: должно быть в [0, 1]")
     if text is not None and vowels:
         expected = sum(1 for char in text if char in "аеёиоуыэюя")
         if len(vowels) != expected:
@@ -394,10 +459,23 @@ def _check_word(errors: list[str], position: int, word: Any) -> None:
                 errors.append(f"{label}.stress: verdict={stress.get('verdict')!r}")
             if stress.get("status") in ("pass", "fail") and stress.get("expected") is None:
                 errors.append(f"{label}.stress: {stress.get('status')} без expected")
-            if stress.get("basis") != "both_heads_agree":
+            if stress.get("basis") not in STRESS_BASES:
                 errors.append(f"{label}.stress: basis={stress.get('basis')!r}")
             if stress.get("calibrated") is not False:
                 errors.append(f"{label}.stress: calibrated должен быть false")
+            for field in ("phoneDistribution", "letterDistribution"):
+                values = stress.get(field)
+                if values is not None:
+                    if not isinstance(values, list):
+                        errors.append(f"{label}.stress.{field}: не список")
+                    elif any(not _is_number(value) or not 0.0 <= value <= 1.0 for value in values):
+                        errors.append(f"{label}.stress.{field}: значения вне [0, 1]")
+                    elif abs(sum(values) - 1.0) > 1e-4:
+                        errors.append(f"{label}.stress.{field}: сумма {sum(values):.6f} != 1")
+            for field in ("phoneTopProbability", "letterTopProbability"):
+                value = stress.get(field)
+                if value is not None and (not _is_number(value) or not 0.0 <= value <= 1.0):
+                    errors.append(f"{label}.stress.{field}: должно быть в [0, 1]")
     sound = word.get("sound")
     if sound is not None:
         if not isinstance(sound, dict):
@@ -407,6 +485,25 @@ def _check_word(errors: list[str], position: int, word: Any) -> None:
                 errors.append(f"{label}.sound: неверный vowelsVerdict")
             if sound.get("consonantsVerdict") not in ("PASS", "FAIL", "UNKNOWN"):
                 errors.append(f"{label}.sound: неверный consonantsVerdict")
+    phonetic = word.get("phonetic")
+    if phonetic is not None:
+        if not isinstance(phonetic, dict):
+            errors.append(f"{label}.phonetic: не объект")
+        else:
+            if phonetic.get("verdict") not in ("PASS", "FAIL", "UNKNOWN"):
+                errors.append(f"{label}.phonetic: неверный verdict")
+            if phonetic.get("status") not in ("pass", "fail", "unknown", "not_scored"):
+                errors.append(f"{label}.phonetic: status={phonetic.get('status')!r}")
+            if not isinstance(phonetic.get("letters"), int) or phonetic.get("letters") < 0:
+                errors.append(f"{label}.phonetic: letters должен быть >= 0")
+            for field in ("score", "top1", "percent", "top1Percent"):
+                value = phonetic.get(field)
+                if value is not None and not _is_number(value):
+                    errors.append(f"{label}.phonetic.{field}: не число")
+            for field in ("score", "top1"):
+                value = phonetic.get(field)
+                if value is not None and not 0.0 <= value <= 1.0:
+                    errors.append(f"{label}.phonetic.{field}: должно быть в [0, 1]")
 
 
 def _check_summary(errors: list[str], data: dict[str, Any], words: list[dict[str, Any]], pauses: list[dict[str, Any]]) -> None:
@@ -496,6 +593,58 @@ def _check_summary(errors: list[str], data: dict[str, Any], words: list[dict[str
             errors.append("summary: UNKNOWN без причин")
     if overall != "PASS" and not reasons:
         errors.append("summary: не-PASS без причин")
+    verdicts = summary.get("verdicts")
+    if verdicts is not None:
+        if not isinstance(verdicts, dict):
+            errors.append("summary.verdicts: не объект")
+        else:
+            for field in ("text", "phonetic", "stress", "combined"):
+                if verdicts.get(field) not in ("PASS", "FAIL", "UNKNOWN"):
+                    errors.append(f"summary.verdicts.{field}={verdicts.get(field)!r}")
+            if verdicts.get("text") != overall:
+                errors.append("summary.verdicts.text != summary.overall")
+            values = [verdicts.get("phonetic"), verdicts.get("stress")]
+            expected_combined = "FAIL" if "FAIL" in values else ("UNKNOWN" if "UNKNOWN" in values else "PASS")
+            if verdicts.get("combined") != expected_combined:
+                errors.append("summary.verdicts.combined не согласован с phonetic/stress")
+    phonetic = summary.get("phonetic")
+    if phonetic is not None:
+        if not isinstance(phonetic, dict):
+            errors.append("summary.phonetic: не объект")
+        else:
+            if phonetic.get("verdict") not in ("PASS", "FAIL", "UNKNOWN"):
+                errors.append("summary.phonetic: неверный verdict")
+            for field in ("score", "top1"):
+                value = phonetic.get(field)
+                if value is not None and (not _is_number(value) or not 0.0 <= value <= 1.0):
+                    errors.append(f"summary.phonetic.{field}: должно быть в [0, 1]")
+            for field in ("words", "pass", "fail", "unknown", "letters"):
+                value = phonetic.get(field)
+                if not isinstance(value, int) or value < 0:
+                    errors.append(f"summary.phonetic.{field}: должен быть >= 0")
+            if all(isinstance(phonetic.get(field), int) for field in ("words", "pass", "fail", "unknown")):
+                if phonetic["pass"] + phonetic["fail"] + phonetic["unknown"] != phonetic["words"]:
+                    errors.append("summary.phonetic: pass+fail+unknown != words")
+    stress_summary = summary.get("stress")
+    if stress_summary is not None:
+        if not isinstance(stress_summary, dict):
+            errors.append("summary.stress: не объект")
+        else:
+            if stress_summary.get("verdict") not in ("PASS", "FAIL", "UNKNOWN"):
+                errors.append("summary.stress: неверный verdict")
+            ints = {field: stress_summary.get(field) for field in ("eligible", "decided", "correct", "wrong", "unknown")}
+            for field, value in ints.items():
+                if not isinstance(value, int) or value < 0:
+                    errors.append(f"summary.stress.{field}: должен быть >= 0")
+            if all(isinstance(value, int) for value in ints.values()):
+                if ints["decided"] != ints["correct"] + ints["wrong"]:
+                    errors.append("summary.stress: decided != correct+wrong")
+                if ints["eligible"] != ints["decided"] + ints["unknown"]:
+                    errors.append("summary.stress: eligible != decided+unknown")
+            for field in ("accuracyPercent", "coveragePercent"):
+                value = stress_summary.get(field)
+                if value is not None and (not _is_number(value) or not 0.0 <= value <= 100.0):
+                    errors.append(f"summary.stress.{field}: должно быть в [0, 100]")
     for position, pause in enumerate(pauses):
         if not isinstance(pause, dict):
             errors.append(f"pauses[{position}]: не объект")

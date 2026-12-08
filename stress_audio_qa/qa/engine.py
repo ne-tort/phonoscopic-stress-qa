@@ -1,6 +1,8 @@
-"""Пайплайн QA: аудио + ожидаемый текст → метаданные и строгий вердикт.
+"""Пайплайн QA: аудио + ожидаемый текст → метаданные и два контура вердикта.
 
-Порядок фиксирован и одинаков для любого источника аудио:
+Строгий контур сравнивает свободный разбор с текстом; рядом считаются терпимый
+фонетический постериор и отдельная сводка ударения. Порядок фиксирован и
+одинаков для любого источника аудио:
 
 1. свободный greedy-разбор буквенной головы — единственное свидетельство того,
    что слово действительно прозвучало;
@@ -29,7 +31,7 @@ from stress_audio_qa.inference import batch_head_log_probs, trim_cache
 from stress_audio_qa.text_stress import VOWELS
 from stress_audio_qa.verdict import Verdict
 
-from . import checks, decode, diff, text, vad
+from . import checks, decode, diff, phonetic, text, vad
 from .types import (
     SCHEMA_VERSION,
     ConsonantReport,
@@ -38,6 +40,8 @@ from .types import (
     FreeWord,
     MatchReport,
     Pause,
+    PhoneticReport,
+    PhoneticSummary,
     PhoneSegment,
     QaItem,
     QaOptions,
@@ -45,6 +49,7 @@ from .types import (
     QaSummary,
     SoundReport,
     StressReport,
+    StressSummary,
     Syllable,
     TimedLetter,
     WordReport,
@@ -278,6 +283,8 @@ def _build_word(
     free_words: list[FreeWord],
     phones: list[PhoneSegment],
     frame_ms: float,
+    phonetic_report: PhoneticReport | None,
+    min_phonetic: float,
 ) -> WordReport:
     free_word = _free_for_expected(row, rows, expected, free_words)
     exact = row.status in EXACT_STATUSES
@@ -285,7 +292,10 @@ def _build_word(
     if not letters and exact and free_word is not None:
         letters = _timed_from_free(free_word, frame_ms)
     own_phones = [phone for phone in phones if phone.word_index == word.index]
-    vowels, sound, stress = checks.check_word(word, letters, own_phones, exact, free_word)
+    vowels, sound, stress = checks.check_word(
+        word, letters, own_phones, exact, free_word,
+        phonetic=phonetic_report, min_phonetic=min_phonetic,
+    )
     syllables, complete = _syllables(word, letters, own_phones, span)
     pause_before = 0.0 if span is not None else None
     pause_after = 0.0 if span is not None else None
@@ -305,6 +315,7 @@ def _build_word(
         stress=stress,
         match=MatchReport(row.status, row.verdict, row.recognized_text, row.distance, row.ops, row.warning),
         sound=sound,
+        phonetic=phonetic_report,
         warnings=_word_warnings(row, word, sound),
     )
 
@@ -333,12 +344,55 @@ def _build_extra(row: DiffRow, free_words: list[FreeWord], frame_ms: float) -> W
     )
 
 
+def _stress_summary(words: list[WordReport], options: QaOptions) -> StressSummary:
+    """Точность ударения по решённым словам и покрытие по всем подходящим."""
+    eligible = [
+        report for report in words
+        if report.index is not None and report.stress is not None
+        and report.stress.expected is not None and len(report.vowels) >= 2
+    ]
+    decided = [report for report in eligible if report.stress is not None and report.stress.status in ("pass", "fail")]
+    correct = sum(report.stress is not None and report.stress.status == "pass" for report in decided)
+    wrong = len(decided) - correct
+    accuracy = correct / len(decided) if decided else None
+    coverage = len(decided) / len(eligible) if eligible else None
+    if wrong > 0:
+        verdict, reason = Verdict.FAIL, "stress_fail"
+    elif not decided:
+        verdict, reason = Verdict.UNKNOWN, "no_stress_decisions"
+    elif coverage is not None and coverage < options.stress_min_coverage:
+        verdict, reason = Verdict.UNKNOWN, "low_stress_coverage"
+    else:
+        verdict, reason = Verdict.PASS, None
+    return StressSummary(
+        verdict=verdict,
+        accuracy=accuracy,
+        coverage=coverage,
+        eligible=len(eligible),
+        decided=len(decided),
+        correct=correct,
+        wrong=wrong,
+        unknown=len(eligible) - len(decided),
+        reason=reason,
+    )
+
+
+def _combined_verdict(phonetic_summary: PhoneticSummary, stress_summary: StressSummary) -> Verdict:
+    values = (phonetic_summary.verdict, stress_summary.verdict)
+    if any(value is Verdict.FAIL for value in values):
+        return Verdict.FAIL
+    if any(value is Verdict.UNKNOWN for value in values):
+        return Verdict.UNKNOWN
+    return Verdict.PASS
+
+
 def _summary(
     expected: list[ExpectedWord],
     rows: list[DiffRow],
     recognized: int,
     words: list[WordReport],
     forced_status: str,
+    options: QaOptions,
 ) -> QaSummary:
     exact = sum(1 for row in rows if row.status == "exact")
     substituted = sum(1 for row in rows if row.status == "substituted")
@@ -352,6 +406,8 @@ def _summary(
     )
     stress_pass = sum(1 for report in words if report.stress is not None and report.stress.status == "pass")
     stress_fail = sum(1 for report in words if report.stress is not None and report.stress.status == "fail")
+    # Legacy-счётчик строгого контура: phonetic_mismatch и skipped_word живут
+    # только в новых summary.phonetic/stress и не меняют прежний overall.
     stress_unknown = sum(
         1 for report in words
         if report.stress is not None and report.stress.status in ("unknown", "skipped_vowel")
@@ -406,6 +462,11 @@ def _summary(
         overall = Verdict.UNKNOWN
     else:
         overall = Verdict.PASS
+    phonetic_summary = phonetic.summarize_phonetic(
+        [report.phonetic for report in words if report.index is not None and report.phonetic is not None],
+        options,
+    )
+    stress_summary = _stress_summary(words, options)
     return QaSummary(
         words=len(expected),
         recognized_words=recognized,
@@ -421,6 +482,14 @@ def _summary(
         stress_unknown=stress_unknown,
         overall=overall,
         reasons=reasons,
+        phonetic=phonetic_summary,
+        stress=stress_summary,
+        verdicts={
+            "text": overall,
+            "phonetic": phonetic_summary.verdict,
+            "stress": stress_summary.verdict,
+            "combined": _combined_verdict(phonetic_summary, stress_summary),
+        },
     )
 
 
@@ -501,6 +570,8 @@ class QaEngine:
                 match=MatchReport(status, Verdict.UNKNOWN, None, None, [], status),
             ))
         rate = sample_rate if sample_rate is not None else self.options.sample_rate
+        phonetic_summary = PhoneticSummary(Verdict.UNKNOWN, None, None, 0, 0, 0, 0, 0, status)
+        stress_summary = _stress_summary(words, self.options)
         return QaReport(
             schema=SCHEMA_VERSION,
             model=self._model_info(),
@@ -519,6 +590,8 @@ class QaEngine:
                 words=len(parsed.words), recognized_words=0, exact=0, substituted=0, missing=0,
                 extra=0, boundary=0, unsupported=0, vowel_fails=0, stress_pass=0, stress_fail=0,
                 stress_unknown=0, overall=Verdict.UNKNOWN, reasons=[{"code": status}],
+                phonetic=phonetic_summary, stress=stress_summary,
+                verdicts={"text": Verdict.UNKNOWN, "phonetic": Verdict.UNKNOWN, "stress": stress_summary.verdict, "combined": Verdict.UNKNOWN},
             ),
             warnings=list(parsed.warnings) + [status],
             meta=meta,
@@ -567,6 +640,13 @@ class QaEngine:
                 spans, pauses, vad_info = vad.adjust_word_spans(spans, wave, float(duration_ms), self.options)
                 spans = decode.stabilize_spans(spans, float(duration_ms))
         phones, unassigned = decode.assign_phones(phones, spans, frame_ms)
+        families = phonetic.letter_families(inventory.letter_vocab())
+        phonetic_reports = {
+            word.index: phonetic.score_letters(
+                forced.get(word.index, []), letter_lp, families, self.options,
+            )
+            for word in parsed.words
+        }
 
         words: list[WordReport] = []
         expected_by_index = {word.index: word for word in parsed.words}
@@ -578,6 +658,7 @@ class QaEngine:
             words.append(_build_word(
                 word, row, spans[word.index], sources[word.index], forced,
                 rows, list(parsed.words), free_words, phones, frame_ms,
+                phonetic_reports.get(word.index), self.options.stress_min_phonetic,
             ))
         for row in rows:
             if row.expected_index is None:
@@ -592,7 +673,7 @@ class QaEngine:
                     report.pause_after_ms = pause.duration_ms
         words.sort(key=lambda report: (report.start_ms is None, report.start_ms if report.start_ms is not None else 0.0, report.index if report.index is not None else 10**9))
 
-        summary = _summary(list(parsed.words), rows, len(free_words), words, forced_status)
+        summary = _summary(list(parsed.words), rows, len(free_words), words, forced_status, self.options)
         warnings = list(parsed.warnings)
         if forced_status not in ("ok", "no_letters"):
             warnings.append(f"forced_{forced_status}")
