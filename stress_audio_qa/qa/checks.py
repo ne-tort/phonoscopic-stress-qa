@@ -12,8 +12,11 @@
 Ударение: PASS/FAIL только при совпадении обеих голов; расхождение или отказ —
 UNKNOWN. Слово не обязано быть exact: при замене буквенная голова использует
 forced-свидетельства (``basis="both_heads_agree_forced"``), а низкий фонетический
-постериор закрывает суд (``phonetic_mismatch``). Это критерий, одинаковый для TTS и
-живой речи; калибровка вероятностей не утверждается.
+постериор закрывает суд (``phonetic_mismatch``). Пропавший телефон у неожидаемой
+гласной не отбрасывает слово, если эта гласная заведомо безударна; такое решение
+помечается ``basis="both_heads_agree_partial"`` (или ``..._forced_partial``) и
+никогда не даёт FAIL. Это критерий, одинаковый для TTS и живой речи; калибровка
+вероятностей не утверждается.
 """
 
 from __future__ import annotations
@@ -171,6 +174,33 @@ def _distributions(vowel_reports: list[VowelReport]) -> tuple[list[float] | None
     return phone, letter, max(phone) if phone else None, max(letter) if letter else None
 
 
+def _partial_allowed(vowel_reports: list[VowelReport], expected: int | None) -> bool:
+    """Можно ли судить слово без телефона у неожидаемых гласных.
+
+    Ожидаемая ударная гласная обязана иметь телефон и буквенные свидетельства.
+    Пропавший телефон допустим только у гласной, которая не может быть ударной:
+    она не помечена, не ``ё``, и её буквенный margin строго ниже ожидаемого.
+    Телефонных свидетельств должно остаться хотя бы два.
+    """
+    if expected is None or not 0 <= expected < len(vowel_reports):
+        return False
+    reference = vowel_reports[expected]
+    if reference.phone is None or reference.letter_first_lp is None or reference.letter_margin is None:
+        return False
+    present = 0
+    for report in vowel_reports:
+        if report.letter_first_lp is None:
+            return False
+        if report.phone is not None:
+            present += 1
+            continue
+        if report.letter_stressed or report.letter == "ё":
+            return False
+        if report.letter_margin is None or report.letter_margin >= reference.letter_margin:
+            return False
+    return present >= 2
+
+
 def check_stress(
     word: ExpectedWord,
     exact: bool,
@@ -182,9 +212,11 @@ def check_stress(
 ) -> StressReport:
     """Решение об ударении по обеим головам; exact больше не обязателен.
 
-    Слово судится, если у всех гласных есть телефонная пара и фонетический
-    постериор не ниже ``min_phonetic``. Для не-exact слова буквенная голова
-    использует forced-свидетельства, поэтому ``basis`` отмечает это отдельно.
+    Слово судится, если у всех гласных есть телефонная пара либо пропавшие
+    телефоны допустимы по :func:`_partial_allowed`, и фонетический постериор не
+    ниже ``min_phonetic``. Для не-exact слова буквенная голова использует
+    forced-свидетельства, поэтому ``basis`` отмечает это отдельно. Частичное
+    свидетельство никогда не даёт FAIL: расхождение голов с ожиданием — UNKNOWN.
     """
     if word.stress is None:
         return StressReport(None, word.stress_source, None, None, None, None, Verdict.UNKNOWN, "not_provided")
@@ -208,6 +240,13 @@ def check_stress(
             Verdict.UNKNOWN, "skipped_vowel", "both_heads_agree", False,
             phone_distribution, letter_distribution, phone_top, letter_top,
         )
+    partial = any(report.phone is None for report in vowel_reports)
+    if partial and not _partial_allowed(vowel_reports, word.stress):
+        return StressReport(
+            word.stress, word.stress_source, None, None, None, None,
+            Verdict.UNKNOWN, "skipped_vowel", "both_heads_agree", False,
+            phone_distribution, letter_distribution, phone_top, letter_top,
+        )
     vowels: list[inference.Vowel] = []
     ordinal = 0
     for position, letter in enumerate(word.text):
@@ -215,7 +254,7 @@ def check_stress(
             continue
         report = vowel_reports[ordinal]
         ordinal += 1
-        if report.phone is None or report.letter_first_lp is None:
+        if report.letter_first_lp is None:
             return StressReport(
                 word.stress, word.stress_source, None, None, None, None,
                 Verdict.UNKNOWN, "skipped_vowel", "both_heads_agree", False,
@@ -257,6 +296,8 @@ def check_stress(
             confidence = margins[0] - margins[1]
             kind = "margin_gap"
     basis = "both_heads_agree" if exact and free_word is not None and len(free_word.letters) == len(word.text) else "both_heads_agree_forced"
+    if partial:
+        basis += "_partial"
     if phone_decision is None or letter_decision is None:
         return StressReport(
             word.stress, word.stress_source, phone_decision, letter_decision, confidence, kind,
@@ -265,6 +306,8 @@ def check_stress(
         )
     if phone_decision == letter_decision == word.stress:
         verdict, status = Verdict.PASS, "pass"
+    elif partial:
+        verdict, status = Verdict.UNKNOWN, "unknown"
     elif phone_decision == letter_decision and phone_decision != word.stress:
         verdict, status = Verdict.FAIL, "fail"
     else:

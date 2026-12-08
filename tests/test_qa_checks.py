@@ -12,6 +12,7 @@ from stress_audio_qa.qa.types import ExpectedWord, FreeLetter, FreeWord, PhoneSe
 from stress_audio_qa.verdict import Verdict  # noqa: E402
 
 WORD = ExpectedWord(0, "привет", 2, 1, "corpus")
+WORD3 = ExpectedWord(0, "дорога", 3, 1, "corpus")
 
 
 def letter(char: str, frame: int, stress: bool = False) -> TimedLetter:
@@ -30,22 +31,34 @@ def letters() -> list[TimedLetter]:
     return [letter(char, index) for index, char in enumerate(WORD.text)]
 
 
-def free_word(stress: int | None) -> FreeWord:
-    vowel_positions = [index for index, char in enumerate(WORD.text) if char in "аеёиоуыэюя"]
+def free_word(stress: int | None, word: ExpectedWord = WORD, margins: dict[int, float] | None = None) -> FreeWord:
+    vowel_positions = [index for index, char in enumerate(word.text) if char in "аеёиоуыэюя"]
     stressed_position = None if stress is None else vowel_positions[stress]
     items = tuple(
-        FreeLetter(char, char, index, index + 1, 0.0, 0.0, None, index == stressed_position)
-        for index, char in enumerate(WORD.text)
+        FreeLetter(char, char, index, index + 1, 0.0, 0.0 if margins is None else margins.get(index, 0.0), None, index == stressed_position)
+        for index, char in enumerate(word.text)
     )
-    return FreeWord(WORD.text, items, 0, len(items))
+    return FreeWord(word.text, items, 0, len(items))
 
 
-def vowel_report(phone_token: str, stressed: bool, margin: float) -> VowelReport:
+def vowel_report(
+    phone_token: str | None,
+    stressed: bool,
+    margin: float | None,
+    *,
+    letter: str = "и",
+    letter_margin: float | None = 0.0,
+    letter_stressed: bool = False,
+) -> VowelReport:
     return VowelReport(
-        letter="и", start_ms=0.0, end_ms=20.0, phone=phone_token,
-        phone_start_ms=0.0, phone_end_ms=20.0, phone_margin=margin, phone_acute=None,
-        phone_first_lp=0.0, phone_stressed=stressed, letter_margin=0.0, letter_acute=None,
-        letter_first_lp=0.0, letter_stressed=False, expected_stress=1, verdict=Verdict.PASS,
+        letter=letter, start_ms=0.0, end_ms=20.0, phone=phone_token,
+        phone_start_ms=0.0 if phone_token is not None else None,
+        phone_end_ms=20.0 if phone_token is not None else None,
+        phone_margin=margin, phone_acute=None,
+        phone_first_lp=0.0 if phone_token is not None else None,
+        phone_stressed=stressed if phone_token is not None else None,
+        letter_margin=letter_margin, letter_acute=None,
+        letter_first_lp=0.0, letter_stressed=letter_stressed, expected_stress=1, verdict=Verdict.PASS,
     )
 
 
@@ -130,6 +143,72 @@ class StressTests(unittest.TestCase):
         result = check_stress(WORD, True, free_word(1), reports)
         self.assertEqual(result.basis, "both_heads_agree")
         self.assertFalse(result.calibrated)
+
+    def test_partial_missing_unstressed_vowel_passes(self) -> None:
+        reports = [
+            vowel_report("a", False, 1.0, letter="о", letter_margin=1.0),
+            vowel_report("o", True, 10.0, letter="о", letter_margin=10.0),
+            vowel_report(None, False, None, letter="а", letter_margin=0.0),
+        ]
+        result = check_stress(WORD3, True, free_word(1, WORD3, {1: 1.0, 3: 10.0, 5: 0.0}), reports)
+        self.assertEqual((result.phone, result.letter, result.verdict, result.status), (1, 1, Verdict.PASS, "pass"))
+        self.assertEqual(result.basis, "both_heads_agree_partial")
+
+    def test_partial_heads_agree_on_other_stress_unknown(self) -> None:
+        reports = [
+            vowel_report("a", True, 10.0, letter="о", letter_margin=10.0),
+            vowel_report("o", False, 1.0, letter="о", letter_margin=1.0),
+            vowel_report(None, False, None, letter="а", letter_margin=0.0),
+        ]
+        result = check_stress(WORD3, True, free_word(0, WORD3, {1: 10.0, 3: 1.0, 5: 0.0}), reports)
+        self.assertEqual((result.phone, result.letter, result.verdict, result.status), (0, 0, Verdict.UNKNOWN, "unknown"))
+        self.assertEqual(result.basis, "both_heads_agree_partial")
+
+    def test_partial_missing_expected_vowel_skipped(self) -> None:
+        reports = [
+            vowel_report("a", False, 1.0, letter="о", letter_margin=1.0),
+            vowel_report(None, False, None, letter="о", letter_margin=10.0),
+            vowel_report("a", False, 0.0, letter="а", letter_margin=0.0),
+        ]
+        result = check_stress(WORD3, True, free_word(1, WORD3), reports)
+        self.assertEqual((result.verdict, result.status), (Verdict.UNKNOWN, "skipped_vowel"))
+
+    def test_partial_flagged_missing_vowel_skipped(self) -> None:
+        reports = [
+            vowel_report("a", False, 1.0, letter="о", letter_margin=1.0),
+            vowel_report("o", True, 10.0, letter="о", letter_margin=10.0),
+            vowel_report(None, False, None, letter="а", letter_margin=0.0, letter_stressed=True),
+        ]
+        result = check_stress(WORD3, True, free_word(1, WORD3, {1: 1.0, 3: 10.0, 5: 0.0}), reports)
+        self.assertEqual((result.verdict, result.status), (Verdict.UNKNOWN, "skipped_vowel"))
+
+    def test_partial_higher_margin_missing_vowel_skipped(self) -> None:
+        reports = [
+            vowel_report("a", False, 1.0, letter="о", letter_margin=1.0),
+            vowel_report("o", True, 10.0, letter="о", letter_margin=10.0),
+            vowel_report(None, False, None, letter="а", letter_margin=20.0),
+        ]
+        result = check_stress(WORD3, True, free_word(1, WORD3, {1: 1.0, 3: 10.0, 5: 20.0}), reports)
+        self.assertEqual((result.verdict, result.status), (Verdict.UNKNOWN, "skipped_vowel"))
+
+    def test_partial_single_present_vowel_skipped(self) -> None:
+        reports = [
+            vowel_report(None, False, None, letter="о", letter_margin=1.0),
+            vowel_report("o", True, 10.0, letter="о", letter_margin=10.0),
+            vowel_report(None, False, None, letter="а", letter_margin=0.0),
+        ]
+        result = check_stress(WORD3, True, free_word(1, WORD3), reports)
+        self.assertEqual((result.verdict, result.status), (Verdict.UNKNOWN, "skipped_vowel"))
+
+    def test_partial_forced_basis(self) -> None:
+        reports = [
+            vowel_report("a", False, 1.0, letter="о", letter_margin=1.0),
+            vowel_report("o", True, 10.0, letter="о", letter_margin=10.0),
+            vowel_report(None, False, None, letter="а", letter_margin=0.0),
+        ]
+        result = check_stress(WORD3, False, None, reports)
+        self.assertEqual((result.phone, result.letter, result.verdict, result.status), (1, 1, Verdict.PASS, "pass"))
+        self.assertEqual(result.basis, "both_heads_agree_forced_partial")
 
 
 if __name__ == "__main__":

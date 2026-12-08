@@ -34,7 +34,10 @@ STRESS_STATUSES = {
     "pass", "fail", "unknown", "not_applicable", "not_provided",
     "skipped_word", "skipped_vowel", "phonetic_mismatch",
 }
-STRESS_BASES = {"both_heads_agree", "both_heads_agree_forced", "phonetic_gate"}
+STRESS_BASES = {
+    "both_heads_agree", "both_heads_agree_forced", "phonetic_gate",
+    "both_heads_agree_partial", "both_heads_agree_forced_partial",
+}
 
 
 def _num(value: Any, digits: int) -> float | None:

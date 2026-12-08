@@ -232,7 +232,7 @@ class StressReport:
     confidence_kind: str | None
     verdict: Verdict
     status: str  # pass | fail | unknown | not_applicable | not_provided | skipped_word | skipped_vowel | phonetic_mismatch
-    basis: str = "both_heads_agree"
+    basis: str = "both_heads_agree"  # + _forced и/или _partial у решений по неполным свидетельствам
     calibrated: bool = False
     # Вероятности по гласным: softmax по margin каждой головы; None, если
     # распределение неполное. Это относительный сигнал, не калибровка.
