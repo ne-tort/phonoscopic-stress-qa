@@ -59,6 +59,12 @@ class QaOptions:
     # Ударение судится по фонетически правдоподобному слову, а не только exact.
     stress_min_phonetic: float = 0.60
     stress_min_coverage: float = 0.80
+    # Таймкоды слов для нарезки и караоке: брать спан из принудительного
+    # Viterbi по ожидаемым буквам, а не из свободного распознавания. Свободная
+    # голова на синтезе часто заменяет буквы; спан при этом остаётся, но его
+    # границы зависят от ошибки декодирования. Forced-спан всегда относится
+    # к ожидаемому слову и монотонен по построению. Вердикты QA не меняются.
+    prefer_forced_spans: bool = False
 
 
 @dataclass(frozen=True)
@@ -148,7 +154,7 @@ class DiffRow:
 
     expected_index: int | None
     recognized_index: int | None
-    status: str  # exact | substituted | missing | extra | boundary_merged | boundary_split | unsupported
+    status: str  # exact | substituted | missing | extra | boundary_merged | boundary_split | boundary_rewrapped | unsupported
     verdict: Verdict
     expected_text: str | None
     recognized_text: str | None

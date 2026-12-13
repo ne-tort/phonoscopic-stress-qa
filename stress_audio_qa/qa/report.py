@@ -25,7 +25,7 @@ from .types import (
 
 STATUSES = {
     "exact", "substituted", "missing", "extra",
-    "boundary_merged", "boundary_split", "unsupported",
+    "boundary_merged", "boundary_split", "boundary_rewrapped", "unsupported",
     "not_analyzed", "audio_too_short", "audio_too_long", "audio_invalid",
     "no_text", "analysis_failed",
 }
@@ -524,7 +524,7 @@ def _check_summary(errors: list[str], data: dict[str, Any], words: list[dict[str
     for word in words:
         match = word.get("match") if isinstance(word, dict) else None
         status = match.get("status") if isinstance(match, dict) else None
-        if status in ("boundary_merged", "boundary_split"):
+        if status in ("boundary_merged", "boundary_split", "boundary_rewrapped"):
             counts["boundary"] += 1
         elif status in counts:
             counts[status] += 1

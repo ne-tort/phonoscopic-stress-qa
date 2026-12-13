@@ -68,6 +68,36 @@ class DiffWordsTests(unittest.TestCase):
             [("exact", "привет", "привет"), ("unsupported", "123", None)],
         )
 
+    def test_shift_with_missing_word_stays_aligned(self) -> None:
+        """Один пропуск не сдвигает цепочку: похожие слова остаются друг напротив друга."""
+        text = "Крепкий пинок, прилетевший по заднице, чуть не заставил меня окончательно распластаться."
+        recognized = [
+            "кребкий", "пиног", "прилитевший", "позаднице", "чуть", "не",
+            "заставил", "меня", "акончательно", "распластаться",
+        ]
+        self.assertEqual(
+            statuses(text, recognized),
+            [
+                ("substituted", "крепкий", "кребкий"),
+                ("substituted", "пинок", "пиног"),
+                ("substituted", "прилетевший", "прилитевший"),
+                ("boundary_merged", "по", "позаднице"),
+                ("boundary_merged", "заднице", "позаднице"),
+                ("exact", "чуть", "чуть"),
+                ("exact", "не", "не"),
+                ("exact", "заставил", "заставил"),
+                ("exact", "меня", "меня"),
+                ("substituted", "окончательно", "акончательно"),
+                ("exact", "распластаться", "распластаться"),
+            ],
+        )
+
+    def test_rewrapped_boundary(self) -> None:
+        self.assertEqual(
+            statuses("смачных ударов", ["с", "мачныхударов"]),
+            [("boundary_rewrapped", "смачных", "с"), ("boundary_rewrapped", "ударов", "мачныхударов")],
+        )
+
     def test_match_of(self) -> None:
         rows = diff_words(list(expected_words("привет мир", QaOptions()).words), [free("привет"), free("мир")])
         self.assertEqual(match_of(rows, 1).recognized_text, "мир")

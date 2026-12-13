@@ -15,6 +15,67 @@ from stress_audio_qa.verdict import Verdict
 from .types import DiffRow, ExpectedWord, FreeWord
 
 
+def _align_words(expected: list[str], recognized: list[str]) -> list[tuple[int | None, int | None]]:
+    """Сопоставить слова: минимум правок, при равенстве — минимум буквенных расстояний.
+
+    Чисто словный Левенштейн оставляет равноценные пути при пропуске слова:
+    удаление может «уехать» в начало и сдвинуть всю цепочку (пинок ↔ кребкий).
+    Вторичная стоимость — буквенный дифф замен и длины пропусков — выбирает
+    выравнивание, в котором похожие слова стоят друг напротив друга.
+    """
+    rows, cols = len(expected) + 1, len(recognized) + 1
+    costs = [[0] * cols for _ in range(rows)]
+    penalty = [[0] * cols for _ in range(rows)]
+    distances: dict[tuple[str, str], int] = {}
+
+    def distance(expected_text: str, recognized_text: str) -> int:
+        key = (expected_text, recognized_text)
+        cached = distances.get(key)
+        if cached is None:
+            cached = distances[key] = letter_ops(expected_text, recognized_text)[0]
+        return cached
+
+    for row in range(1, rows):
+        costs[row][0] = costs[row - 1][0] + 1
+        penalty[row][0] = penalty[row - 1][0] + len(expected[row - 1])
+    for col in range(1, cols):
+        costs[0][col] = costs[0][col - 1] + 1
+        penalty[0][col] = penalty[0][col - 1] + len(recognized[col - 1])
+    for row in range(1, rows):
+        for col in range(1, cols):
+            expected_text, recognized_text = expected[row - 1], recognized[col - 1]
+            equal = expected_text == recognized_text
+            diagonal = (
+                costs[row - 1][col - 1] + (0 if equal else 1),
+                penalty[row - 1][col - 1] + (0 if equal else distance(expected_text, recognized_text)),
+            )
+            deletion = (costs[row - 1][col] + 1, penalty[row - 1][col] + len(expected_text))
+            insertion = (costs[row][col - 1] + 1, penalty[row][col - 1] + len(recognized_text))
+            costs[row][col], penalty[row][col] = min(diagonal, deletion, insertion)
+    pairs: list[tuple[int | None, int | None]] = []
+    row, col = rows - 1, cols - 1
+    while row or col:
+        expected_text = expected[row - 1] if row else ""
+        recognized_text = recognized[col - 1] if col else ""
+        if row and col:
+            equal = expected_text == recognized_text
+            diagonal = (
+                costs[row - 1][col - 1] + (0 if equal else 1),
+                penalty[row - 1][col - 1] + (0 if equal else distance(expected_text, recognized_text)),
+            )
+            if (costs[row][col], penalty[row][col]) == diagonal:
+                pairs.append((row - 1, col - 1))
+                row, col = row - 1, col - 1
+                continue
+        if row and (costs[row][col], penalty[row][col]) == (costs[row - 1][col] + 1, penalty[row - 1][col] + len(expected_text)):
+            pairs.append((row - 1, None))
+            row -= 1
+        else:
+            pairs.append((None, col - 1))
+            col -= 1
+    return pairs[::-1]
+
+
 def letter_ops(expected: str, recognized: str) -> tuple[int, list[dict]]:
     """Пооперационный дифф букв слова; ``distance`` — число замен/вставок/удалений."""
     distance, pairs = evaluation.levenshtein_align(list(expected), list(recognized))
@@ -111,6 +172,37 @@ def _boundary(rows: list[DiffRow]) -> list[DiffRow]:
     return rows
 
 
+def _rewrapped(rows: list[DiffRow]) -> list[DiffRow]:
+    """Разметить перегруппировку границ: два и более слова разрезаны иначе.
+
+    Пример: ожидаемые «смачных ударов» распознаны как «с мачныхударов».
+    По отдельности это замены, но конкатенация букв совпадает — это разница
+    токенизации, а не произнесения. Помечаем весь непрерывный участок PASS.
+    """
+    index = 0
+    while index < len(rows):
+        if rows[index].status not in ("substituted", "missing", "extra"):
+            index += 1
+            continue
+        start = index
+        while index < len(rows) and rows[index].status in ("substituted", "missing", "extra"):
+            index += 1
+        run = rows[start:index]
+        expected_text = "".join(row.expected_text or "" for row in run if row.expected_index is not None)
+        recognized_text = "".join(row.recognized_text or "" for row in run if row.recognized_text is not None)
+        expected_count = sum(1 for row in run if row.expected_index is not None)
+        recognized_count = sum(1 for row in run if row.recognized_text is not None)
+        if expected_count < 2 or expected_count != recognized_count or expected_text != recognized_text:
+            continue
+        for row in run:
+            row.status = "boundary_rewrapped"
+            row.verdict = Verdict.PASS
+            row.warning = "boundary_rewrapped"
+            row.distance = 0
+            row.ops = []
+    return rows
+
+
 def diff_words(expected: list[ExpectedWord], recognized: list[FreeWord]) -> list[DiffRow]:
     """Сопоставить поддерживаемые ожидаемые слова свободному выводу.
 
@@ -118,7 +210,7 @@ def diff_words(expected: list[ExpectedWord], recognized: list[FreeWord]) -> list
     получают ``unsupported``/UNKNOWN. Лишние распознанные слова — ``extra``/FAIL.
     """
     supported = [word for word in expected if word.supported]
-    distance, pairs = evaluation.levenshtein_align([word.text for word in supported], [word.text for word in recognized])
+    pairs = _align_words([word.text for word in supported], [word.text for word in recognized])
     rows: list[DiffRow] = []
     for expected_index, recognized_index in pairs:
         if expected_index is None:
@@ -134,6 +226,7 @@ def diff_words(expected: list[ExpectedWord], recognized: list[FreeWord]) -> list
             row.recognized_index = recognized_index
         rows.append(row)
     rows = _boundary(rows)
+    rows = _rewrapped(rows)
     by_expected = {row.expected_index: row for row in rows if row.expected_index is not None}
     result: list[DiffRow] = []
     for word in expected:

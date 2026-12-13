@@ -57,7 +57,7 @@ from .types import (
 
 log = logging.getLogger(__name__)
 
-BOUNDARY_STATUSES = ("boundary_merged", "boundary_split")
+BOUNDARY_STATUSES = ("boundary_merged", "boundary_split", "boundary_rewrapped")
 EXACT_STATUSES = ("exact",) + BOUNDARY_STATUSES
 
 
@@ -87,6 +87,30 @@ def _slice_free(free_word: FreeWord, offset: int, length: int, expected: str) ->
     if len(letters) != length or "".join(letter.base for letter in letters) != expected:
         return None
     return FreeWord(expected, tuple(letters), letters[0].start_frame, letters[-1].end_frame)
+
+
+def _rewrapped_group(row: DiffRow, rows: list[DiffRow]) -> list[DiffRow]:
+    """Непрерывный участок boundary_rewrapped: ожидаемые и распознанные идут подряд."""
+    position = next((index for index, item in enumerate(rows) if item is row), None)
+    if position is None:
+        return [row]
+
+    def adjacent(left: DiffRow, right: DiffRow) -> bool:
+        return (
+            left.status == right.status == "boundary_rewrapped"
+            and left.expected_index is not None
+            and right.expected_index == left.expected_index + 1
+            and left.recognized_index is not None
+            and right.recognized_index == left.recognized_index + 1
+        )
+
+    start = position
+    while start > 0 and adjacent(rows[start - 1], rows[start]):
+        start -= 1
+    end = position
+    while end + 1 < len(rows) and adjacent(rows[end], rows[end + 1]):
+        end += 1
+    return rows[start : end + 1]
 
 
 def _free_for_expected(
@@ -120,6 +144,28 @@ def _free_for_expected(
             expected_word = expected[item.expected_index] if item.expected_index < len(expected) else None
             offset += len(expected_word.text) if expected_word is not None else 0
         return None
+    if row.status == "boundary_rewrapped":
+        if row.recognized_index is None:
+            return None
+        group = _rewrapped_group(row, rows)
+        letters = tuple(
+            letter
+            for item in group
+            if item.recognized_index is not None
+            for letter in free_words[item.recognized_index].letters
+        )
+        offset = 0
+        for item in group:
+            if item.expected_index == row.expected_index:
+                if len(letters) < offset + len(word.text):
+                    return None
+                slice_letters = letters[offset : offset + len(word.text)]
+                if "".join(letter.base for letter in slice_letters) != word.text:
+                    return None
+                return FreeWord(word.text, slice_letters, slice_letters[0].start_frame, slice_letters[-1].end_frame)
+            expected_word = expected[item.expected_index] if item.expected_index < len(expected) else None
+            offset += len(expected_word.text) if expected_word is not None else 0
+        return None
     if row.status == "boundary_split":
         if row.recognized_index is None:
             return None
@@ -143,6 +189,7 @@ def _initial_spans(
     free_words: list[FreeWord],
     forced: dict[int, list[TimedLetter]],
     frame_ms: float,
+    prefer_forced: bool = False,
 ) -> tuple[list[list[float] | None], list[str]]:
     """Начальные спаны слов и источник каждого спана."""
     spans: list[list[float] | None] = [None] * len(expected)
@@ -155,6 +202,14 @@ def _initial_spans(
         row = diff.match_of(rows, word.index)
         if row is None or row.status == "unsupported":
             continue
+        if prefer_forced:
+            # Нарезка/караоке: ожидаемое слово и его forced-спан важнее
+            # свободного распознавания, которое на синтезе часто ошибается.
+            span = decode.forced_word_span(forced.get(word.index, []))
+            if span is not None:
+                spans[word.index] = [span[0], span[1]]
+                sources[word.index] = "forced"
+                continue
         if row.status in ("exact", "substituted", "boundary_split") and row.recognized_index is not None:
             spans[word.index] = list(recognized_span[row.recognized_index])
             sources[word.index] = "recognized"
@@ -185,8 +240,9 @@ def _initial_spans(
             length = len(expected[item.expected_index].text)
             start = span[0] + (span[1] - span[0]) * offset / total
             end = span[0] + (span[1] - span[0]) * (offset + length) / total
-            spans[item.expected_index] = [round(start, 1), round(end, 1)]
-            sources[item.expected_index] = "boundary"
+            if sources[item.expected_index] != "forced":
+                spans[item.expected_index] = [round(start, 1), round(end, 1)]
+                sources[item.expected_index] = "boundary"
             offset += length
     # Разрез: ожидаемое слово занимает оба свободных слова.
     for row in rows:
@@ -200,9 +256,41 @@ def _initial_spans(
                 ),
                 key=lambda item: item.recognized_index,
             )
-            if len(group) >= 2:
+            if len(group) >= 2 and sources[row.expected_index] != "forced":
                 spans[row.expected_index] = [recognized_span[group[0].recognized_index][0], recognized_span[group[-1].recognized_index][1]]
                 sources[row.expected_index] = "boundary"
+    # Перегруппировка: два и более распознанных слова делятся между ожидаемыми.
+    seen: set[int] = set()
+    for row in rows:
+        if row.status != "boundary_rewrapped" or row.expected_index is None or row.recognized_index is None:
+            continue
+        if row.expected_index in seen:
+            continue
+        group = _rewrapped_group(row, rows)
+        for item in group:
+            if item.expected_index is not None:
+                seen.add(item.expected_index)
+        recognized = [item.recognized_index for item in group if item.recognized_index is not None]
+        if not recognized:
+            continue
+        span = [
+            min(recognized_span[index][0] for index in recognized),
+            max(recognized_span[index][1] for index in recognized),
+        ]
+        total = sum(len(expected[item.expected_index].text) for item in group if item.expected_index is not None)
+        if total == 0:
+            continue
+        offset = 0
+        for item in group:
+            if item.expected_index is None:
+                continue
+            length = len(expected[item.expected_index].text)
+            start = span[0] + (span[1] - span[0]) * offset / total
+            end = span[0] + (span[1] - span[0]) * (offset + length) / total
+            if sources[item.expected_index] != "forced":
+                spans[item.expected_index] = [round(start, 1), round(end, 1)]
+                sources[item.expected_index] = "boundary"
+            offset += length
     return spans, sources
 
 
@@ -630,7 +718,10 @@ class QaEngine:
         )
         phones = decode.phone_segments(phone_lp, self.model, frame_ms)
         rows = diff.diff_words(list(parsed.words), free_words)
-        spans, sources = _initial_spans(list(parsed.words), rows, free_words, forced, frame_ms)
+        spans, sources = _initial_spans(
+            list(parsed.words), rows, free_words, forced, frame_ms,
+            prefer_forced=self.options.prefer_forced_spans,
+        )
         spans = decode.stabilize_spans(spans, float(duration_ms))
         vad_info = None
         pauses: list[Pause] = []

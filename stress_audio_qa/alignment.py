@@ -62,27 +62,36 @@ def ctc_viterbi(log_probs: np.ndarray, target_ids: list[int], blank_id: int) -> 
     """
     values, extended = _prepare(log_probs, target_ids, blank_id)
     states = len(extended)
+    emission = values[:, extended]
     backpointers = np.full((values.shape[0], states), -1, dtype=np.int32)
     previous = np.full(states, -np.inf, dtype=np.float64)
-    previous[0] = values[0, blank_id]
+    previous[0] = emission[0, 0]
     if states > 1:
-        previous[1] = values[0, extended[1]]
+        previous[1] = emission[0, 1]
 
+    # Переходы те же, что в построчном цикле, но argmax по состояниям
+    # векторизован. Путь и score совпадают с посостоятельным вариантом:
+    # np.argmax, как и max(), берёт первый кандидат при равенстве.
+    positions = np.arange(states)
+    skip = np.array([
+        state > 1 and token_id != blank_id and token_id != extended[state - 2]
+        for state, token_id in enumerate(extended)
+    ], dtype=bool)
     for frame in range(1, values.shape[0]):
-        current = np.full(states, -np.inf, dtype=np.float64)
-        for state, token_id in enumerate(extended):
-            candidates = [previous[state]]
-            origins = [state]
-            if state > 0:
-                candidates.append(previous[state - 1])
-                origins.append(state - 1)
-            if state > 1 and token_id != blank_id and token_id != extended[state - 2]:
-                candidates.append(previous[state - 2])
-                origins.append(state - 2)
-            choice = int(np.argmax(candidates))
-            current[state] = candidates[choice] + values[frame, token_id]
-            backpointers[frame, state] = origins[choice]
-        previous = current
+        candidates = np.empty((3, states), dtype=np.float64)
+        candidates[0] = previous
+        candidates[1, 0] = -np.inf
+        candidates[1, 1:] = previous[:-1]
+        candidates[2, 0] = -np.inf
+        if states > 1:
+            candidates[2, 1] = -np.inf
+        if states > 2:
+            candidates[2, 2:] = np.where(skip[2:], previous[:-2], -np.inf)
+        else:
+            candidates[2, :] = -np.inf
+        choice = np.argmax(candidates, axis=0)
+        backpointers[frame] = positions - choice
+        previous = candidates[choice, positions] + emission[frame]
 
     final_state = states - 1 if states == 1 or previous[-1] >= previous[-2] else states - 2
     score = float(previous[final_state])
