@@ -1,0 +1,16 @@
+# Контекст сборки: код сервиса и веса модели. Всё остальное не нужно.
+.git
+.gitignore
+.github
+.venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.coverage
+qa-output
+tests
+docs
+scripts
+scratch-*.py
+*.jsonl
+*.part

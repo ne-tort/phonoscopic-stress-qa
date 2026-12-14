@@ -100,6 +100,28 @@ write(report, "take.json")
 16 кГц mono `float32`. MP3 и другие форматы CLI декодирует внешним FFmpeg
 (`--ffmpeg` или env `FFMPEG`) во временный WAV. Новых аудиозависимостей нет.
 
+### HTTP-сервис в Docker
+
+`tools/qa_service.py` отдаёт `GET /health` и `POST /analyze` (`audio-qa-service/1`) —
+этот контракт использует book-voice. Образ самодостаточный: CPU-колесо torch,
+ffmpeg и веса внутри; процесс работает от uid 10001, rootfs можно монтировать
+read-only.
+
+```bash
+python scripts/download-model.py
+docker build -t book-qa-v3:local .
+docker run -d --name book-qa-v3 \
+  --cpus=2 --memory=2g --memory-swap=2g --read-only --tmpfs /tmp:rw,size=256m \
+  -p 127.0.0.1:8191:8190 book-qa-v3:local
+curl -s http://127.0.0.1:8191/health
+```
+
+Замеры на take 40,1 с (2 vCPU): cold start 4–6 с, RTF 0,21–0,24 (8,5–9,7 с на
+запрос); на 1 vCPU RTF 0,37. Анонимная память процесса 0,5–0,7 ГБ, остальное —
+mmap-страницы весов в page cache. Лимит 1,5 ГБ не выдержал серию из 30 длинных
+take (OOM), 1,75 и 2 ГБ — 30/30 без OOM; для сервера рекомендуется 2 ГБ.
+Образ 3,11 ГБ.
+
 ## Что проверяет QA
 
 1. **Слова.** Свободное greedy-декодирование буквенной головы против ожидаемого
