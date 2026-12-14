@@ -32,7 +32,8 @@ usage() {
 
   --variant     cpu — сборка torch без CUDA (по умолчанию);
                 gpu  — сборка torch с CUDA 13.0
-  --python      интерпретатор для venv (по умолчанию python3), 3.12+
+  --python      интерпретатор, которым создаётся venv (по умолчанию python3), 3.12+;
+                при повторном запуске не нужен — используется существующий venv
   --models      какие модели скачать (по умолчанию all)
   --v3-url      зеркало весов phonoscopic-stress-v3 (по умолчанию GitHub Release)
   --m10-url     зеркало архива m10-ft-token (по умолчанию GitHub Release)
@@ -71,12 +72,6 @@ done
 [[ "$VARIANT" == cpu || "$VARIANT" == gpu ]] || die "--variant: cpu или gpu"
 [[ "$MODELS" == all || "$MODELS" == v3 || "$MODELS" == m10 ]] || die "--models: all, v3 или m10"
 
-command -v "$PYTHON" >/dev/null 2>&1 || die "интерпретатор не найден: $PYTHON (--python /путь/к/python3.12)"
-# Закреплённые зависимости не ставятся на более старых версиях (numpy 2.5 требует 3.12):
-# отказ до создания venv понятнее стены текста от pip.
-"$PYTHON" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' 2>/dev/null \
-  || die "нужен Python 3.12 или новее, закреплённые зависимости на более старых не ставятся; $PYTHON — $($PYTHON --version 2>&1)"
-
 # --- venv -------------------------------------------------------------------
 
 venv_python() {
@@ -88,6 +83,13 @@ venv_python() {
 }
 
 if [[ -z "$(venv_python)" ]]; then
+  # --python нужен только здесь, чтобы создать venv. Проверки стоят до создания venv:
+  # отказ понятнее стены текста от pip (закреплённые зависимости не ставятся на более
+  # старых версиях — numpy 2.5 требует 3.12). При готовом venv интерпретатор --python
+  # не запрашивается: на хосте со старым системным python3 повторный запуск проходит.
+  command -v "$PYTHON" >/dev/null 2>&1 || die "интерпретатор не найден: $PYTHON (--python /путь/к/python3.12)"
+  "$PYTHON" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' 2>/dev/null \
+    || die "нужен Python 3.12 или новее, закреплённые зависимости на более старых не ставятся; $PYTHON — $($PYTHON --version 2>&1)"
   log "Создаю venv: $REPO/.venv"
   "$PYTHON" -m venv "$REPO/.venv"
 fi
