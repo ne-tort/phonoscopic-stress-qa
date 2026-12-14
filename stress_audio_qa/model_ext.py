@@ -93,7 +93,7 @@ def ctc_loss(
         "blank": blank,
     }
     if sample_weights is None:
-        # Легаси-путь без изменений: среднее по всем токенам батча.
+        # Без весов образца: среднее по всем токенам батча.
         return torch.nn.functional.ctc_loss(log_probs, targets[keep], **arguments, reduction="mean", zero_infinity=False)
     losses = torch.nn.functional.ctc_loss(log_probs, targets[keep], **arguments, reduction="none", zero_infinity=False)
     # reduction="none" возвращает сумму по цели; приводим к среднему по токену,
@@ -205,12 +205,12 @@ def save_checkpoint(path: str | Path, model: MultiTaskCTC, optimizer: torch.opti
 
 
 def expand_head_state(state: dict[str, torch.Tensor], model: MultiTaskCTC) -> dict[str, torch.Tensor]:
-    """Дополнить строки телефонной головы старого чекпоинта до текущего словаря.
+    """Дополнить строки телефонной головы чекпоинта с меньшим словарём.
 
     Словарь расширяется только в конец, а ударный токен — копия своего базового:
     строки нового ударного токена берутся из строки базовой гласной **чекпоинта**
-    (не случайной инициализации). Так v2 (103 строки) стартует v3 (107) без потери
-    обученных весов; остальные тензоры обязаны совпасть по форме.
+    (не случайной инициализации). Так чекпоинт с меньшим словарём расширяется до
+    текущего без потери обученных весов; остальные тензоры обязаны совпасть по форме.
     """
     key, bias_key = "phone.lm_head.weight", "phone.lm_head.bias"
     if key not in state:

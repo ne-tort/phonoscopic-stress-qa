@@ -203,7 +203,7 @@ def _initial_spans(
         if row is None or row.status == "unsupported":
             continue
         if prefer_forced:
-            # Нарезка/караоке: ожидаемое слово и его forced-спан важнее
+            # Таймкоды для нарезки: ожидаемое слово и его forced-спан важнее
             # свободного распознавания, которое на синтезе часто ошибается.
             span = decode.forced_word_span(forced.get(word.index, []))
             if span is not None:
@@ -494,7 +494,7 @@ def _summary(
     )
     stress_pass = sum(1 for report in words if report.stress is not None and report.stress.status == "pass")
     stress_fail = sum(1 for report in words if report.stress is not None and report.stress.status == "fail")
-    # Legacy-счётчик строгого контура: phonetic_mismatch и skipped_word живут
+    # Счётчик неизвестных строгого контура: phonetic_mismatch и skipped_word живут
     # только в новых summary.phonetic/stress и не меняют прежний overall.
     stress_unknown = sum(
         1 for report in words

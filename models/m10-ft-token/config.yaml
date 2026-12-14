@@ -1,0 +1,35 @@
+# Компактная модель m10-ft-token: 80-мел фронтенд, Conformer 8×320,
+# subsampling 2 (кадр 20 мс), fine-CTC 91 токен и frame-level stress-голова.
+model:
+  name: m10-ft-token
+  frontend:
+    sample_rate: 16000
+    n_mels: 80
+    n_fft: 512
+    win_length: 400
+    hop_length: 160
+    f_min: 0.0
+    f_max: 8000.0
+    cmvn: utterance
+    spec_freq_masks: 2
+    spec_freq_width: 27
+    spec_time_masks: 2
+    spec_time_ratio: 0.05
+  encoder:
+    type: conformer
+    d_model: 320
+    num_layers: 8
+    num_heads: 4
+    ffn_dim: 1280
+    conv_kernel: 31
+    dropout: 0.1
+    stochastic_depth: 0.05
+    subsampling: 2
+    pos_encoding: sinusoidal
+  heads:
+    fine_vocab_size: 91
+    fine_blank_id: 90
+    stress: true
+  budget:
+    min_params: 17000000
+    max_params: 24000000

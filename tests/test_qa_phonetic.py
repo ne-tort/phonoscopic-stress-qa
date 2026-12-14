@@ -356,8 +356,8 @@ class StressSummaryTests(unittest.TestCase):
         self.assertEqual(_combined_verdict(phonetic_pass, fail_summary), Verdict.FAIL)
 
 
-class LegacyVerdictTests(unittest.TestCase):
-    """Новый контур не переписывает legacy-вердикт строгого текста."""
+class StrictVerdictTests(unittest.TestCase):
+    """Терпимый контур не переписывает строгий вердикт текста."""
 
     def summary(self, status: str) -> QaSummary:
         word = StressSummaryTests.word(0, status)

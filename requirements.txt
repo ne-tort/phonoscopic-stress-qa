@@ -1,6 +1,6 @@
-# Зависимости QA-библиотеки. Версии проверены в Python 3.12:
-# torch 2.14.1+cu130, transformers 5.24.1, numpy 2.5.4, scipy 1.16.2.
-numpy>=1.26
-scipy>=1.11
-torch>=2.2
-transformers>=4.40
+# Базовые зависимости, проверенные на Python 3.12.
+# torch ставится отдельно: requirements-cpu.txt или requirements-gpu.txt.
+numpy==2.5.4
+scipy==1.16.2
+transformers==5.24.1
+PyYAML==6.0.2

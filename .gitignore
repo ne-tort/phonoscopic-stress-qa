@@ -7,9 +7,15 @@ build/
 dist/
 *.egg-info/
 
-# Веса скачиваются из GitHub Release, в git не входят
+# Веса и артефакты моделей скачиваются отдельно, в git не входят
 models/*/model.safetensors
 models/*/model.safetensors.part
+models/*/best.pt
+models/*/pronunciation-lexicon.jsonl
+models/*/teacher/
+models/*/manifest.json
+artifacts/
+*.tar.gz
 
 # Локальные отчёты и прогоны
 qa-output/

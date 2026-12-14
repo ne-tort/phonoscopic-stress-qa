@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phonoscopic-stress-qa"
-version = "0.1.0"
-description = "Russian lexical stress QA: fine-tuned Phonoscopic CTC model + pronunciation QA library"
+version = "0.2.0"
+description = "Russian pronunciation QA: lexical stress and known-text verification"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "ne-tort" }]
-keywords = ["russian", "speech", "stress", "accent", "phoneme", "ctc", "qa"]
+keywords = ["russian", "speech", "stress", "accent", "pronunciation", "ctc", "qa"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "License :: OSI Approved :: MIT License",
@@ -19,13 +19,19 @@ classifiers = [
 ]
 dependencies = [
   "numpy>=1.26",
+  "scipy>=1.11",
   "torch>=2.2",
+  "torchaudio>=2.11",
   "transformers>=4.40",
+  "PyYAML>=6.0",
 ]
 
 [project.urls]
 Homepage = "https://github.com/ne-tort/phonoscopic-stress-qa"
 Issues = "https://github.com/ne-tort/phonoscopic-stress-qa/issues"
 
-[tool.setuptools]
-packages = ["stress_audio_qa", "stress_audio_qa.qa"]
+[tool.setuptools.packages.find]
+include = ["stress_audio_qa*"]
+
+[tool.setuptools.package-data]
+"stress_audio_qa.mobile.g2p_vendor" = ["data/*.txt", "LICENSE", "UPSTREAM.md"]

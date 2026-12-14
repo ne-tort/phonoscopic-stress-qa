@@ -175,7 +175,7 @@ def _check_report(report, self_check: bool) -> list[str]:
 
 
 def _verdict_for(report, mode: str) -> Verdict:
-    """Вердикт выбранного контура; text — legacy-строгий, combined — новый."""
+    """Вердикт выбранного контура: text — строгий текстовый, combined — фонетика и ударение."""
     if report.summary.verdicts and mode in report.summary.verdicts:
         return report.summary.verdicts[mode]
     return report.summary.overall
@@ -268,7 +268,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--keep-brackets", action="store_true", help="оставить содержимое [...] как речь")
     parser.add_argument(
         "--verdict", choices=("text", "phonetic", "stress", "combined"), default="combined",
-        help="контур для exit code: text — legacy-строгий, combined — фонетика+ударение (по умолчанию)",
+        help="контур для exit code: text — строгий текстовый, combined — фонетика и ударение (по умолчанию)",
     )
     return parser
 

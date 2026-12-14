@@ -1,0 +1,49 @@
+# Шаблон: экземпляр — имя конфигурации (full-cpu, full-gpu, lite-cpu, lite-gpu).
+# Файл конфигурации экземпляра: /etc/phonoscopic-qa/<имя>.env.
+# @REPO@ заменяет install-systemd.sh на каталог репозитория.
+
+[Unit]
+Description=Phonoscopic Stress QA (%i)
+Documentation=file://@REPO@/docs/http-service.md
+
+[Service]
+Type=simple
+User=phonoscopic-qa
+Group=phonoscopic-qa
+WorkingDirectory=@REPO@
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONUTF8=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=@REPO@/deploy/start.sh %i
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# Единственное место для записи — домашний каталог пользователя сервиса
+# (кэши torch и transformers). Временные файлы аудио попадают в частный /tmp.
+StateDirectory=phonoscopic-qa
+Environment=HOME=/var/lib/phonoscopic-qa
+Environment=XDG_CACHE_HOME=/var/lib/phonoscopic-qa/.cache
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+# Экземпляры включаются в автозапуск по одному:
+# systemctl enable phonoscopic-qa@<имя>. Без этой секции экземпляр остаётся static.
+[Install]
+WantedBy=multi-user.target

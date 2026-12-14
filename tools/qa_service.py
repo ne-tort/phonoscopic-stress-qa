@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""HTTP-сервис фонемного QA для book-voice.
+"""HTTP-сервис полного фонемного QA на модели phonoscopic-stress-v3.
 
-Один процесс держит загруженную модель и отвечает по localhost:
+Один процесс держит загруженную модель и отвечает по HTTP:
 
-* ``GET /health`` — модель, устройство, версия схемы;
+* ``GET /health`` — модель, устройство, версия схемы и capabilities;
 * ``POST /analyze`` — base64-аудио + реплики → таймкоды слов, привязка к
   репликам и полный отчёт ``audio-qa/1``.
 
@@ -11,10 +11,7 @@
 параллельные вызовы. FFmpeg декодирует любой вход в 16-кГц mono WAV; файлы
 на диск не кладутся, только временный WAV на время анализа.
 
-Запуск::
-
-    python tools/qa_service.py --model models/phonoscopic-stress-v3 \
-        --host 0.0.0.0 --port 8190 --ffmpeg /path/to/ffmpeg
+Контракт, лимиты и коды ошибок — ``docs/http-service.md``.
 """
 
 from __future__ import annotations
@@ -38,13 +35,26 @@ from typing import Any
 
 import numpy as np
 
-from stress_audio_qa.qa import QaEngine, QaOptions, report_to_dict
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from stress_audio_qa.qa import QaEngine, QaOptions, report_to_dict  # noqa: E402
 from stress_audio_qa.qa.segments import map_segments, segment_tokens
 
 SERVICE_SCHEMA = "audio-qa-service/1"
 MAX_BODY_BYTES = 48 * 1024 * 1024
 MAX_TEXT_CHARS = 200_000
 MAX_SEGMENTS = 500
+# Что реально считает этот сервис: ударение, таймкоды слов, фонетический
+# контур и гласные. Статус произношения по известному тексту (ok/issues/unknown)
+# — контур компактной модели, здесь его нет.
+CAPABILITIES = {
+    "stress": True,
+    "timings": True,
+    "phonetic": True,
+    "vowels": True,
+    "pronunciation": False,
+}
 LOG = logging.getLogger("qa-service")
 
 
@@ -88,6 +98,7 @@ class Analyzer:
                 "device": self.engine.device,
                 "preferForcedSpans": self.engine.options.prefer_forced_spans,
             },
+            "capabilities": dict(CAPABILITIES),
             "uptimeSeconds": round(time.time() - self.started, 1),
             "requests": self.requests,
         }
@@ -169,8 +180,8 @@ class Analyzer:
             started = time.perf_counter()
             wave, rate = self._decode(payload)
             decode_ms = (time.perf_counter() - started) * 1000.0
-            # Для анализа — размеченный текст (ударения из словаря книги), для
-            # смещений в рукописи — исходный. Число слов обязано совпасть.
+            # Для анализа — размеченный текст, для смещений в исходнике — исходный.
+            # Число слов обязано совпасть.
             analysis_text = "\n".join(item.get("spokenText") or item["text"] for item in segments)
             report = self.engine.analyze_wave(
                 wave,
@@ -209,7 +220,7 @@ class Analyzer:
             "model": {
                 "path": self.engine.model_path,
                 "device": self.engine.device,
-                "schema": data.get("schema"),
+                "schema": data.get("schemaVersion"),
                 "preferForcedSpans": self.engine.options.prefer_forced_spans,
             },
             "durationMs": data.get("audio", {}).get("durationMs"),

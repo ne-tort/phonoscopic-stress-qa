@@ -39,7 +39,7 @@ class InventoryTest(unittest.TestCase):
         self.assertNotIn("ё", inventory.STRESSABLE_LETTERS)
 
     def test_extend_vocab_keeps_base_ids_and_appends_stressed(self):
-        # Реальный словарь Phonoscopic: 93 → 107, id базы и v2 (до 103) без изменений.
+        # Реальный словарь Phonoscopic: 93 → 107, базовые id без изменений.
         tokens = BASE_TOKENS.split()
         self.assertEqual(len(tokens), 93)
         base = dict(enumerate(tokens))

@@ -1,8 +1,8 @@
 """Оценка анализатора ударения на TTS-корпусах: средние предложения, краевые случаи, пары.
 
 Эталон клипа — размеченный текст, который отправили в синтез (метка U+0301 после ударной
-гласной, ``ё`` без метки; старые пробы corpus-v2 — апостроф после гласной или заглавная
-ударная гласная — приводятся к U+0301). Для омографа метка может расходиться со словарём —
+гласной, ``ё`` без метки; запись пробы через апостроф после гласной или заглавную
+ударную гласную приводится к U+0301). Для омографа метка может расходиться со словарём —
 это не ошибка разметки: анализатор проверяют против того, что модель должна была произнести.
 Слово без метки добирает ударение из словаря (передаётся в оценку), многосложное слово,
 которое не разрешено ни меткой, ни ``ё``, ни однозначной записью словаря, — отказ
@@ -102,7 +102,7 @@ class ClipResult:
 
 
 def normalize_marks(text: str) -> str:
-    """Старые обозначения corpus-v2 к U+0301: ``бро'ня`` и ``дОма`` → ``бро́ня``, ``до́ма``.
+    """Апостроф и заглавная ударная гласная к U+0301: ``бро'ня`` и ``дОма`` → ``бро́ня``, ``до́ма``.
 
     Заглавная буква в начале слова — обычная прописная («Он»), меткой считается только
     заглавная гласная внутри строчного слова.
@@ -110,15 +110,15 @@ def normalize_marks(text: str) -> str:
     return CAPITAL.sub(lambda match: match.group(0).lower() + ACUTE, APOSTROPHE.sub(ACUTE, text))
 
 
-def load_corpus_v2(path: Path) -> list[Clip]:
-    """Записи corpus-v2-combined.json: ``marked_text`` с U+0301 (старые пробы — апостроф или заглавная), группа — целевое слово, голос — индекс."""
+def load_corpus(path: Path) -> list[Clip]:
+    """Записи ``*-combined.json`` корпуса пар: ``marked_text`` с U+0301 (допустимы апостроф или заглавная), группа — целевое слово, голос — индекс."""
     clips = []
     for record in json.loads(path.read_text(encoding="utf-8")):
         if record.get("status", "OK") != "OK":
             continue
         voice = record.get("voice_index", record.get("voice_id", "?"))
         clips.append(Clip(
-            str(record["id"]), str(record.get("source", "corpus-v2")), str(voice), normalize_marks(record["marked_text"]), Path(record["audio"]),
+            str(record["id"]), str(record.get("source", "pairs")), str(voice), normalize_marks(record["marked_text"]), Path(record["audio"]),
             "pair", str(record.get("group", "")), str(record.get("target_word", "")), record.get("seed"),
         ))
     return clips

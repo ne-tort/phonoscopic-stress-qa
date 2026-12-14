@@ -197,8 +197,8 @@ class ModelExtTest(unittest.TestCase):
         outputs = model(input_values=audio, frame_lengths=frames, phone_labels=labels, phone_lengths=torch.tensor([2]), letter_labels=labels, letter_lengths=torch.tensor([2]), letter_weight=0.5)
         torch.testing.assert_close(outputs["loss"], outputs["phone_loss"] + 0.5 * outputs["letter_loss"])
 
-    def test_checkpoint_with_old_head_expands_from_base_rows(self):
-        # Старый чекпоинт без ударных токенов-редукций: строки новых токенов берутся
+    def test_checkpoint_with_smaller_head_expands_from_base_rows(self):
+        # Чекпоинт без ударных токенов-редукций: строки новых токенов берутся
         # из строк базовых гласных чекпоинта, а не из случайной инициализации.
         torch = self.torch
         model = model_ext.build_multitask(self.base, device="cpu")

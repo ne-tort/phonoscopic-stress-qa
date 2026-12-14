@@ -1,0 +1,6 @@
+-r requirements.txt
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.14.1+cpu
+# Мел-спектрограмма и forced alignment лёгкого QA. Своей версии под torch 2.14
+# у torchaudio нет; 2.11.0 с torch 2.14.1 — проверенная пара.
+torchaudio==2.11.0+cpu
